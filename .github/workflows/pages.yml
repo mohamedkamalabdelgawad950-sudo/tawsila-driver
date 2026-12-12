@@ -1,0 +1,57 @@
+name: Publish driver app to Pages
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+concurrency:
+  group: pages
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Extract Flutter sources
+        run: base64 -d driver-source.b64 > /tmp/driver-source.zip && unzip -oq /tmp/driver-source.zip
+      - name: Install pinned Flutter
+        run: |
+          curl --fail --silent --show-error --location --retry 2 https://storage.googleapis.com/flutter_infra_release/releases/stable/linux/flutter_linux_3.50.3-stable.tar.xz -o /tmp/flutter.tar.xz
+          tar -xf /tmp/flutter.tar.xz -C "$HOME"
+          echo "$HOME/flutter/bin" >> "$GITHUB_PATH"
+      - run: flutter --disable-analytics
+      - run: flutter pub get --enforce-lockfile
+      - run: flutter test
+      - run: flutter build web --release --base-href /tawsila-driver/
+      - name: Add Android platform scaffolding
+        run: flutter create --platforms=android --project-name driver_app .
+      - name: Prepare the Android manifest
+        run: |
+          sed -i 's|android:label="driver_app"|android:label="توصيلة المندوب"|' android/app/src/main/AndroidManifest.xml
+          for P in INTERNET ACCESS_COARSE_LOCATION ACCESS_FINE_LOCATION; do
+            grep -q "android.permission.$P" android/app/src/main/AndroidManifest.xml || sed -i "s|<application|<uses-permission android:name=\"android.permission.$P\"/>\n    <application|" android/app/src/main/AndroidManifest.xml
+          done
+          cat android/app/src/main/AndroidManifest.xml
+      - name: Build release APK
+        run: flutter build apk --release
+      - name: Add the APK to the site
+        run: |
+          APK=build/app/outputs/flutter-apk/app-release.apk
+          [ -f "$APK" ] || APK=build/app/outputs/apk/release/app-release.apk
+          cp "$APK" build/web/app-release.apk
+          ls -l build/web/app-release.apk
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: build/web
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
